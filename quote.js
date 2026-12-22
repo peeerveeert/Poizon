@@ -1,10 +1,10 @@
 (()=>{
 const box=document.getElementById('quote'), $=id=>box.querySelector('#'+id), key='poizon.quotes.1'
-const weights={'Кроссовки':1.4,'Туфли':1.3,'Сумка':1,'Шапка':.15,'Ушанка':.4,'Футболка':.25,'Худи':.8,'Джинсы':.7,'Куртка':1.2,'Другое':.5}
+const weights={'Кроссовки':1.4,'Туфли':1.3,'Сумка':1,'Шапка':.15,'Ушанка':.4,'Футболка':.35,'Худи':1,'Джинсы':.7,'Куртка':1.2,'Другое':.5}
 let drafts=JSON.parse(localStorage.getItem(key)||'[]'), d, busy=false
 const esc=x=>escapeHtml(String(x)), rub=x=>Math.round(x).toLocaleString('ru')+' ₽'
-function persist(){try{localStorage.setItem(key,JSON.stringify(drafts,(k,v)=>['photo','second'].includes(k)?undefined:v))}catch{ $('statusQ').textContent='Нет места для сохранения черновика'}}
-function fresh(){return {client:'',rate:'',rf:'',tariff:settings.intlRate,rows:[]}}
+function persist(){try{localStorage.setItem(key,JSON.stringify(drafts,(k,v)=>['photo','second','pending'].includes(k)?undefined:v))}catch{ $('statusQ').textContent='Нет места для сохранения черновика'}}
+function fresh(){return {client:'',rate:'',rf:settings.rfEstimate??500,tariff:settings.intlRate,rows:[]}}
 function row(name='',price='',type='Другое',size=''){return {name,price,type,size,kg:weights[type],on:true}}
 function field(k,v,placeholder,n=false){return `<input data-k="${k}" aria-label="${placeholder}" placeholder="${placeholder}" value="${esc(v)}" ${n?'inputmode="decimal"':''}>`}
 box.innerHTML=`<style>
@@ -22,15 +22,17 @@ box.innerHTML=`<style>
 #quote button:disabled{opacity:.5}
 </style><div class=line><b style="flex:1;font-size:20px">Быстрый расчёт</b><button id=endQ style="width:44px">✕</button></div>
 <div class=line><select id=chooseQ></select><button style="width:110px" id=newQ>＋ Новый</button></div>
-<div id=inputsQ></div>
+<div id=inputsQ></div><div id=optionsQ></div>
 <button id=scanQ class=mainQ>Загрузить скриншоты</button><input hidden type=file multiple accept="image/*" id=filesQ>
-<small id=statusQ>Скрины обрабатываются на устройстве. Черновики хранятся в этом браузере.</small>
+<small id=statusQ>Скрины обрабатываются на устройстве. Сверь цену, размер и вес. Фото доступны до перезагрузки.</small>
 <div id=rowsQ></div><button id=addQ>＋ Вещь</button>
 <details id=paramsQ><summary id=summaryQ></summary><div id=ratesQ></div><button id=refreshQ>Обновить курс ЦБ + 1 ₽</button></details>
 <small id=infoQ></small><footer><b id=totalQ></b><div class=line><button class=mainQ id=copyQ>Клиенту</button><button id=sendQ>В заказы</button></div></footer><textarea hidden readonly style="width:100%;height:180px" id=messageQ></textarea>`
 function draw(){
+$('optionsQ').innerHTML=d.own?'<small>Наши · без комиссии</small>':'<label>Цена клиенту, ₽ · пусто для авто'+field('fixed',d.fixed||'','Автоматически',true)+'</label><label class=line><input type=checkbox data-k=later '+(d.later?'checked':'')+'> Доставка по факту</label>'
+
 $('chooseQ').innerHTML=drafts.map((x,i)=>`<option value="${i}" ${x===d?'selected':''}>${esc(x.client||'Черновик')} · №${i+1}</option>`).join('')
-$('inputsQ').innerHTML=field('client',d.client,'Имя клиента (можно позже)').replace('<input','<input list=qClients')+'<datalist id=qClients>'+clients.map(c=>'<option>'+esc(c)+'</option>').join('')+'</datalist>'
+$('inputsQ').innerHTML=field('client',d.client,d.own?'Максим, Андрей или Ульяна':'Имя клиента').replace('<input','<input list=qClients')+'<datalist id=qClients>'+(d.own?['Максим','Андрей','Ульяна']:clients).map(c=>'<option>'+esc(c)+'</option>').join('')+'</datalist>'
 $('ratesQ').innerHTML=['Курс выкупа ₽/¥','Международная ₽/кг','По России ₽ за корзину'].map((l,i)=>{let k=['rate','tariff','rf'][i];return '<label class=line><span style="flex:none">'+l+'</span>'+field(k,d[k],i===2?'Отдельно':'Укажи',true)+'</label>'}).join('')
 $('rowsQ').innerHTML=d.rows.map((r,i)=>`<article data-i="${i}">${[r.photo,r.second].filter(Boolean).map(url=>'<a target="_blank" rel="noopener" href="'+esc(url)+'"><img width="42" height="62" style="object-fit:cover;margin-right:5px" src="'+esc(url)+'"></a>').join('')}<div class=line><input type=checkbox data-k=on ${r.on?'checked':''}>${field('name',r.name,'Вещь')}<span style="width:85px;flex:none">${field('price',r.price,'Цена',true)}</span>¥</div>
 <div class=line><select data-k=type>${Object.keys(weights).map(t=>'<option '+(t===r.type?'selected':'')+'>'+t+'</option>').join('')}</select>${field('size',r.size,'Размер')}<span style="width:64px;flex:none">${field('kg',r.kg,'Вес',true)}</span>кг</div>${r.note?'<small>'+esc(r.note)+'</small>':''}</article>`).join('')
@@ -39,58 +41,70 @@ update()
 const num=x=>/^\d+([.,]\d+)?$/.test(String(x))?Number(String(x).replace(',','.')):NaN
 function update(){
 persist()
-let a=d.rows.filter(r=>r.on),y=a.reduce((s,r)=>s+num(r.price),0),kg=a.reduce((s,r)=>s+num(r.kg),0),c=y*num(d.rate),fee=Math.max(500,Math.round(c*.1)),ship=Math.round(kg*num(d.tariff)+num(d.rf||'0')),total=Math.round(c)+fee+ship
-let ok=!busy&&Number.isSafeInteger(total)&&c>0&&a.every(r=>num(r.price)>0&&num(r.kg)>0)
+let a=d.rows.filter(r=>r.on),y=a.reduce((s,r)=>s+num(r.price),0),kg=a.reduce((s,r)=>s+num(r.kg),0),c=y*num(d.rate),fee=d.own?0:Math.max(500,Math.round(c*.1)),ship=Math.round(kg*num(d.tariff)+num(d.rf||'0')),total=d.fixed?Math.round(num(d.fixed)):Math.round(c)+fee+(d.later?0:ship)
+let ok=!busy&&Number.isSafeInteger(total)&&total>0&&Number.isFinite(ship)&&c>0&&a.every(r=>num(r.price)>0&&num(r.kg)>0)
 $('summaryQ').textContent=(d.rate?'Курс '+d.rate+' ₽ '+(d.date?'· ЦБ + 1 от '+d.date:'· вручную'):'Укажи курс')+' · Доставка РФ '+(d.rf?d.rf+' ₽':'отдельно')
-$('infoQ').textContent=ok?y+' ¥ · Себестоимость '+rub(c)+' · Комиссия '+rub(fee)+' (10%, мин. 500 ₽) · Доставка ≈ '+rub(ship)+' за '+kg.toFixed(2)+' кг':'Проверь цену, курс и вес выбранных вещей'
-$('totalQ').textContent=ok?'Клиенту ≈ '+rub(total)+(d.rf?'':' + доставка по РФ'):'Выбрано вещей · '+a.length
+$('infoQ').textContent=ok?y+' ¥ · Себестоимость '+rub(c)+(d.own?'':' · Заработок ≈ '+rub(total-c-(d.later?0:ship))+' · На каждого ≈ '+rub((total-c-(d.later?0:ship))/2))+' · Доставка ≈ '+rub(ship)+' за '+kg.toFixed(2)+' кг':'Проверь цену, курс и вес выбранных вещей'
+$('totalQ').textContent=ok?(d.own?'Себес ≈ ':d.later?'Сейчас ≈ ':'Клиенту ≈ ')+rub(total)+(d.later?' + доставка':String(d.rf)?'':' + РФ'):'Выбрано вещей · '+a.length
 $('copyQ').disabled=$('sendQ').disabled=!ok
 $('messageQ').hidden=true
 $('copyQ').textContent='Скопировать'
-$('messageQ').value='Предварительный расчёт\n'+a.map(r=>'• '+(r.name||'Вещь')+' '+r.size).join('\n')+'\nТовары с выкупом ≈ '+rub(c+fee)+'\nДоставка ≈ '+rub(ship)+'\nВсего ≈ '+rub(total)+(d.rf?'':' + доставка по РФ')+'\nКурс и цены уточню при выкупе. Доставка по факту взвешивания. Защита и возможная пошлина отдельно.'
-return {a,fee,y}
+$('sendQ').textContent=d.own?'В «Наши»':'В заказы'
+$('copyQ').hidden=!!d.own
+$('messageQ').value='Предварительный расчёт\\n'.replace('\\n','\n')+a.map(r=>'• '+(r.name||r.type)+' '+r.size).join('\n')+'\n'+(d.later?'К выкупу ≈ '+rub(total)+'\nДоставка по факту, ориентир '+rub(ship):'Итого с доставкой ≈ '+rub(total))+(String(d.rf)?'':' + доставка по РФ')+'\nЦены уточню перед выкупом. Возможная пошлина и защита отдельно.'
+return {a,fee,y,total,ship}
 }
 box.oninput=e=>{
 let k=e.target.dataset.k;if(!k)return
 let article=e.target.closest('article'),r=article?d.rows[article.dataset.i]:d
-r[k]=k==='on'?e.target.checked:e.target.value
+r[k]=['on','later'].includes(k)?e.target.checked:e.target.value
 if(k==='client')$('chooseQ').selectedOptions[0].textContent=r.client||'Черновик'
 if(k==='rate')d.date=''
-if(k==='type'){r.kg=weights[r.type];draw()}else update()
+if(k==='kg')r.manualKg=true
+if(k==='type')r.manualKg=false
+if(['size','type'].includes(k)&&!r.manualKg){
+let size=parseFloat(r.size)
+r.kg=r.type==='Кроссовки'&&size?(size<40?1.3:size<44?1.5:1.6):weights[r.type]
+article.querySelector('[data-k=kg]').value=r.kg
+}
+update();changed()
 }
 async function rate(){
-let target=d,old=d.rate
+let target=d,old=d.rate;target.pending=true
 try{
 let j=await (await fetch('https://www.cbr-xml-daily.ru/daily_json.js',{cache:'no-store',signal:AbortSignal.timeout(9000)})).json()
 let v=j.Valute.CNY.Value/j.Valute.CNY.Nominal
 if(!(v>0&&Math.abs(Date.now()-Date.parse(j.Date))<6*86400000))throw Error()
-if(target.rate!==old)return
+target.pending=false;if(target.rate!==old||!drafts.includes(target))return
 target.rate=(v+1).toFixed(4);target.date=j.Date.slice(0,10)
-if(target===d)draw()
-}catch{if(target===d){$('paramsQ').open=true;$('statusQ').textContent='Курс не обновился. Проверь или введи курс выкупа вручную.'}}
+if(target===d){draw();changed()}
+}catch{target.pending=false;if(target===d){$('paramsQ').open=true;$('statusQ').textContent='Курс не обновился. Проверь или введи курс выкупа вручную.'}}
 }
-function start(){d=fresh();drafts.push(d);draw();rate()}
+function start(own=false){drafts=drafts.filter(x=>x.rows.length||x.client);d={...fresh(),own:!!own};drafts.push(d);draw();rate()}
 $('refreshQ').onclick=rate
 $('endQ').onclick=()=>box.close()
-$('newQ').onclick=start
+$('newQ').onclick=()=>start(d.own)
 $('chooseQ').onchange=e=>{d=drafts[e.target.value];draw();if(!d.rate)rate()}
-$('addQ').onclick=()=>{d.rows.push(row());draw();$('rowsQ').lastChild.querySelector('[data-k=price]').focus()}
+$('addQ').onclick=()=>{d.rows.push(row());draw();changed();$('rowsQ').lastChild.querySelector('[data-k=price]').focus()}
 $('copyQ').onclick=async()=>{try{await navigator.clipboard.writeText($('messageQ').value);$('copyQ').textContent='Скопировано'}catch{let m=$('messageQ');m.hidden=false;m.select();m.scrollIntoView()}}
 $('sendQ').onclick=()=>{
-let {a,fee,y}=update(),client=d.client.trim()
-if(!client)return $('inputsQ').firstChild.focus()
+let {a,fee,y,total,ship}=update(),client=d.client.trim()
+if(!client){$('inputsQ').firstChild.focus();return}
 if(/[<>"&]/.test(client)||a.some(r=>/[<>"&]/.test(r.name+r.size)))return alert('Убери специальные символы из названий')
-if(!confirm('Добавить '+a.length+' поз. для '+client+'? Проверь размеры и цены. Примерная доставка и вес останутся в расчёте. Защита и пошлина считаются отдельно.'))return
+if(!confirm('Добавить '+a.length+' поз. для '+client+'? Проверь размеры и цены. Взвешивание и оплата отмечаются отдельно. Защита и пошлина считаются отдельно.'))return
 let used=0,sum=0
-const basket='Корзина '+uid()
+const basket=uid()
 let added=a.map((r,i)=>{
 sum+=num(r.price)
 let amount=i===a.length-1?fee:Math.round(fee*sum/y),commissionOverride=amount-used;used=amount
-return {...blankItem(r.name||r.type,client,'order'),purchaseTag:basket,type:['Кроссовки','Туфли'].includes(r.type)?'shoes':'clothing',size:r.size,priceYuan:num(r.price),rateCost:num(d.rate),commissionOverride}
+return {...blankItem(r.name||r.type,d.own?'Себе':client,d.own?'self':'order'),basket,participant:d.own?client:'',estimatedKg:r.kg,estimatedShip:ship*num(r.price)/y,quoteRate:d.rate,later:d.later,agreed:0,type:['Кроссовки','Туфли'].includes(r.type)?'shoes':'clothing',size:r.size,priceYuan:num(r.price),rateCost:num(d.rate),commissionOverride}
 })
-items.unshift(...added);if(!clients.includes(client))clients.push(client)
-save();refreshClientSelect();renderList()
-d.rows=d.rows.filter(r=>!r.on);draw();box.close()
+allocate(added,'agreed',total,yuan)
+items.unshift(...added);if(!d.own&&!clients.includes(client))clients.push(client)
+d.rows=d.rows.filter(r=>!r.on);d.fixed=''
+let self=d.own
+if(!d.rows.length){drafts=drafts.filter(x=>x!==d);d=drafts.at(-1)||fresh();if(!drafts.length)drafts.push(d)}
+draw();box.close();save();go(self?2:1)
 }
 $('scanQ').onclick=()=>$('filesQ').click()
 async function scan(file,worker){
@@ -159,7 +173,7 @@ return {...row(panel?'':name,price,type,size),panel,note:'Проверь цен�
 }
 $('filesQ').onchange=async e=>{
 let files=[...e.target.files];e.target.value='';if(!files.length)return
-busy=true;let worker
+busy=true;$('endQ').disabled=true;let worker
 $('newQ').disabled=$('chooseQ').disabled=$('scanQ').disabled=true;update()
 try{
 $('statusQ').textContent='Загружаю распознавание…'
@@ -176,12 +190,20 @@ if(!pairs.length&&r.type==='Кроссовки'&&batch.filter(x=>!x.panel&&x.typ
 if(pairs.length===1&&batch.filter(p=>!p.panel&&p.price===r.price).length===1){
 let p=pairs[0];r.size=p.size||r.size;r.note+=' · два скрина с одной ценой';r.second=p.photo;p.merged=true
 }}
-d.rows.push(...batch.filter(r=>!r.merged))
+d.rows.push(...batch.filter(r=>!r.merged));for(const r of batch)if(r.type==='Кроссовки'&&parseFloat(r.size))r.kg=parseFloat(r.size)<40?1.3:parseFloat(r.size)<44?1.5:1.6
 $('statusQ').textContent='Проверь строки перед отправкой. Совпадающие цены могут относиться к разным вещам.'
 }catch{$('statusQ').textContent='Распознавание недоступно. Проверь интернет или добавь строки вручную.'}
-finally{busy=false;$('newQ').disabled=$('chooseQ').disabled=$('scanQ').disabled=false;draw();worker?.terminate()}
+finally{busy=false;$('endQ').disabled=false;$('newQ').disabled=$('chooseQ').disabled=$('scanQ').disabled=false;draw();changed();worker?.terminate()}
 }
-d=drafts.at(-1)||fresh();if(!drafts.length)drafts.push(d)
-draw()
-new MutationObserver(()=>{if(box.open&&!d.rate)rate()}).observe(box,{attributes:true,attributeFilter:['open']})
+document.addEventListener('paste',ev=>{
+ if(!box.open||busy)return
+ const files=Array.from(ev.clipboardData.files).filter(f=>f.type.startsWith('image/'))
+ if(files.length){ev.preventDefault();$('filesQ').onchange({target:{files}})}
+})
+window.reloadQuotes=()=>{drafts=read(key,[]);d=drafts.at(-1)||fresh();if(!drafts.length)drafts.push(d)}
+window.reloadQuotes()
+window.openQuote=(i,self=false)=>{if(i==null)start(self);else{d=drafts[i];draw()}box.showModal()}
+window.removeDraft=i=>{if(confirm('Удалить этот черновик?')){backup();drafts.splice(i,1);persist();changed();render()}}
+box.oncancel=ev=>{if(busy)ev.preventDefault()};box.onclose=()=>{render()}
+new MutationObserver(()=>{if(box.open&&!d.rate&&!d.pending)rate()}).observe(box,{attributes:true,attributeFilter:['open']})
 })()
