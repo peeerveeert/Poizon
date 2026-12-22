@@ -404,19 +404,22 @@ h1{ font-size:22px; margin:2px 2px 2px; font-weight:700; letter-spacing:-.02em; 
     <div class="qa-hint">Одинаковая закупка объединит вещи в одну карточку. Участники и суммы посчитаются автоматически.</div>
   </div>
   <div id="selfList"></div>
+  <div id="historySelf"></div>
 </div>
 
 <!-- ===================== DONE TAB ===================== -->
 <div id="tab-done" style="display:none">
   <div class="subtitle">Отданные клиентам заказы — храним здесь, чтобы не мозолили глаза в основном списке.</div>
   <div id="doneList"></div>
+  <div id="historyClients"></div>
 </div>
 
 <!-- ===================== STATS TAB ===================== -->
 <div id="tab-stats" style="display:none">
+  <div id="historyStats"></div>
   <div class="card big-stat">
     <div class="n" id="statTotalProfit">0 ₽</div>
-    <div class="l">Прибыль за всё время</div>
+    <div class="l">Прибыль по выданным заказам приложения</div>
   </div>
   <div class="stat-grid">
     <div class="card stat-card"><div class="v" id="statPerPerson">0 ₽</div><div class="l">На каждого (÷2)</div></div>
@@ -579,11 +582,13 @@ function connectSync(){
   localStorage.setItem(SYNC_CONFIG_KEY, JSON.stringify(syncConfig));
   setSyncStatus('Подключаемся…');
   pullFromCloud(true);
+  loadHistory();
 }
 
 function disconnectSync(){
   if(!confirm('Отключить синхронизацию на этом устройстве? Данные на сервере останутся, а локальные записи не удалятся.')) return;
   syncConfig = null;
+  loadHistory();
   localStorage.removeItem(SYNC_CONFIG_KEY);
   document.getElementById('s-sync-url').value = DEFAULT_SYNC_URL;
   document.getElementById('s-sync-key').value = '';
@@ -1502,6 +1507,7 @@ document.getElementById('tabs').addEventListener('click', e=>{
     document.getElementById('tab-'+name).style.display = (name===t.dataset.tab) ? '' : 'none';
   });
   if(t.dataset.tab==='stats') renderStats();
+  if(['stats','self','done'].includes(t.dataset.tab)) loadHistory();
   if(t.dataset.tab==='self') renderSelf();
   if(t.dataset.tab==='done') renderDone();
 });
@@ -1535,6 +1541,53 @@ document.addEventListener('click', e=>{
 }, true);
 
 /* ============ INIT ============ */
+let historyConfig;
+async function loadHistory(){
+  const config=syncConfig;
+  if(config && historyConfig===config)return;
+  historyConfig=config;
+  const [ours,customers,stats]=['historySelf','historyClients','historyStats'].map(id=>document.getElementById(id));
+  for(const node of [ours,customers,stats]) node.textContent='';
+  if(!config || config.workspace.length>53)return;
+  try{
+    const result=await syncRequest(workspacePath()+'-history-v1');
+    if(config!==syncConfig || result?.data?.version!==1)return;
+    const groups=result.data.groups;
+    const money=n=>n.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽';
+    const safe=v=>escapeHtml(String(v));
+    const counted=groups.filter(g=>Number.isFinite(g.profit));
+    const cents=counted.reduce((n,g)=>n+Math.round(g.profit*100),0);
+    stats.innerHTML=`<div class="card settings-panel"><h3>Архив · заработали вместе</h3>
+      <strong style="font-size:24px">${money(cents/100)}</strong>
+      <p>Максим · ${money(Math.floor(cents/2)/100)}<br>Андрей · ${money(Math.ceil(cents/2)/100)}</p>
+      <details><summary>Расчёт 50/50 · учтено ${counted.length} из ${groups.length} записей</summary>
+      <p>Исторические оценки без учёта уже сделанных переводов. «Наши» без комиссии. Пропуски исключены.</p>
+      ${groups.map(g=>'<p>'+safe(g.title)+' · '+(g.profit==null?'нет итога':money(g.profit))+'</p>').join('')}</details></div>`;
+    for(const own of [true,false]){
+      const target=own?ours:customers;
+      const subset=groups.slice().reverse().map(g=>({...g,rows:g.rows.filter(r=>r.own===own)})).filter(g=>g.rows.length);
+      target.innerHTML='<h3>Архив · '+subset.reduce((n,g)=>n+g.rows.length,0)+' поз.</h3><p class="subtitle">Суммы по старым записям. Если доставка неизвестна, указан только выкуп.</p>'+
+        subset.map(g=>{
+          const people=[...new Set(g.rows.map(r=>r.person))];
+          return `<details class="card settings-panel"><summary style="cursor:pointer"><b>${safe(g.title)}</b> · ${g.rows.length} поз.<br>${people.map(safe).join(' · ')}</summary>
+            ${people.map(p=>{
+              const rows=g.rows.filter(r=>r.person===p);
+              const complete=rows.every(r=>r.delivery!=null);
+              const total=rows.reduce((n,r)=>n+r.cost+(complete?r.delivery:0),0);
+              return '<hr><b>'+safe(p)+' · '+money(total)+(complete?' с доставкой':' выкуп')+'</b>'+
+                rows.map(r=>'<p>'+safe(r.name)+(r.size?' · '+safe(r.size):'')+'<br><small>'+
+                  [r.yuan!=null?safe(r.yuan)+' ¥':'',r.kg?safe(r.kg)+' кг':'',money(r.cost)+' выкуп',r.delivery!=null?money(r.delivery)+' доставка':'',!own&&r.paid!=null?money(r.paid)+' получено':''].filter(Boolean).join(' · ')+'</small></p>').join('');
+            }).join('')}
+            ${!own&&g.profit!=null?'<b>Заработок по группе · '+money(g.profit)+'</b>':''}
+            ${!own&&g.note?'<p>'+safe(g.note)+'</p>':''}</details>`;
+        }).join('');
+    }
+  }catch{
+    if(config!==syncConfig)return;
+    historyConfig=null;
+    for(const node of [ours,customers,stats])node.textContent='Архив недоступен. Открой вкладку повторно при подключении к сети.';
+  }
+}
 refreshClientSelect();
 loadSettingsUI();
 renderList();
