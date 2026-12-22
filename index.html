@@ -342,6 +342,8 @@ h1{ font-size:22px; margin:2px 2px 2px; font-weight:700; letter-spacing:-.02em; 
 
 <!-- ===================== ORDERS TAB ===================== -->
 <div id="tab-orders">
+  <button class="mini-btn receipt" style="width:100%;padding:14px;margin-bottom:12px;font-size:16px" onclick="quote.showModal()">＋ Быстрый расчёт · по скринам или вручную</button>
+  <dialog id="quote"></dialog>
 
   <div class="quickadd card">
     <div class="qa-field">
@@ -1539,5 +1541,6 @@ renderList();
 loadPurchaseExpenseInputsForTag();
 initSyncUI();
 </script>
+<script src="quote.js?v=1"></script>
 </body>
 </html>
