@@ -5,7 +5,12 @@ const IK='poizon_items_v1',CK='poizon_clients_v1',SK='poizon_settings_v1',DK='po
 let items=read(IK,[]),clients=read(CK,[]),settings=read(SK,{intlRate:680}),syncConfig=read(AK,null),archive=[],tab=0,dirty=read('v2dirty',false),rev=0,timer,sending=false
 const uid=()=>crypto.randomUUID(),escapeHtml=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),e=escapeHtml
 const rub=x=>Number(x.toFixed(2)).toLocaleString('ru')+' ₽',sum=(a,f)=>a.reduce((s,r)=>s+f(r),0),own=x=>x.kind==='self',person=x=>own(x)?(x.participant||x.name.trim().split(/\s+/).pop()).replace(/^Уля$/,'Ульяна'):x.client||'Без имени'
-const yuan=x=>+x.priceYuan*(+x.qty||1)||0,base=x=>yuan(x)*x.rateCost||0,shipping=x=>['deliveryIntl','deliveryRf','riskProtection','customsActual'].reduce((s,k)=>s+(+x[k]||0),0), cost=x=>base(x)+shipping(x),paid=x=>+x.received||0,net=x=>paid(x)-cost(x)
+const yuan=x=>+x.priceYuan*(+x.qty||1)||0
+const moneyRound=n=>Math.round((n+Number.EPSILON)*100)/100
+const cardFee=x=>+x.priceYuan>200?moneyRound(+x.priceYuan*.03)*(+x.qty||1):0
+const charge=x=>x.buyCharge!==undefined?+x.buyCharge:yuan(x)
+const base=x=>x.buyRub!==undefined?+x.buyRub:charge(x)*x.rateCost||0
+const shipping=x=>['deliveryIntl','deliveryRf','riskProtection','customsActual'].reduce((s,k)=>s+(+x[k]||0),0), cost=x=>base(x)+shipping(x),paid=x=>+x.received||0,net=x=>paid(x)-cost(x)
 function blankItem(name,client,kind){return {id:uid(),name,client,kind,stage:'draft',qty:1,purchaseTag:'',deliveryIntl:'',deliveryRf:'',riskProtection:'',customsActual:'',weightKg:'',createdAt:Date.now()}}
 const group=(a,f)=>Array.from(new Set(a.map(f)),k=>[k,a.filter(x=>f(x)===k)])
 function status(t){get('status').textContent=t+' ›'}
@@ -92,34 +97,48 @@ function home(){
  })||'<small>Добавь скриншоты или просто введи цены в юанях. Расчёт сохранится здесь.</small>')+
  '<h3>В работе</h3>'+btn('Открыть заказы · '+active().length+' поз.',()=>go(1))
 }
-const active=()=>items.filter(x=>x.stage!=='delivered')
+const visibleItems=()=>items.filter(x=>!x.removed&&!x.removedOrder)
+const active=()=>visibleItems().filter(x=>x.stage!=='delivered')
 const nameOf=x=>x.name+(x.size?' · '+x.size:'')
 const basket=x=>x.basket||x.client+' · '+x.purchaseTag
+const orderName=x=>x.orderName||person(x)
+const basketItems=id=>visibleItems().filter(x=>!own(x)&&basket(x)===id)
 const steps={draft:'Ждёт оплаты',paid:'Выкупить',bought:'Добавить трек',shipping:'В пути на склад',customs:'На складе',rf:'В пути в СПб',spb:'Выдать',delivered:'Выдано'}
 const label=x=>x.stage==='bought'&&x.track?'Занести в РАКЕТУ':steps[x.stage]||'Проверить'
 const step=x=>own(x)&&x.stage==='draft'?'Выкупить':label(x)
 const cash=a=>sum(a,paid)-sum(a,cost)
 function entry(x){
- return '<div class=row>'+line(e(nameOf(x)),btn('Изменить',()=>edit(x)))+'<small>'+e(person(x))+' · '+yuan(x)+' ¥ · '+rub(cost(x))+(x.weightKg?' · '+x.weightKg+' кг':'')+'</small><small>'+e(step(x))+' '+e(x.track)+'</small></div>'
+ const purchaseNote=x.buyCharge!==undefined?' · списание '+charge(x)+' ¥':''
+ return '<div class=row>'+line(e(nameOf(x)),btn('Изменить',()=>edit(x)))+'<small>'+e(person(x))+' · '+yuan(x)+' ¥'+purchaseNote+' · '+rub(cost(x))+(x.weightKg?' · '+x.weightKg+' кг':'')+'</small><small>'+e(x.returnPending?'Возврат ожидается':step(x))+' '+e(x.track)+'</small></div>'
 }
 function orderGroup(a,title){
  let customers=a.filter(x=>!own(x)), personalOnly=!customers.length
- let content=list(group(a,person),([n,g])=>'<h3>'+e(n)+'</h3>'+line('Себес',rub(sum(g,cost)))+(own(g[0])?'':line('Получено',rub(sum(g,paid)))+line('Согласовано',rub(sum(g,x=>+x.agreed||0)))+line('Осталось получить',rub(sum(g,due)-sum(g,paid)))+line('Баланс до закрытия',rub(cash(g))))+list(g,entry))
+ let content=list(group(a,x=>own(x)?person(x):basket(x)),([,g])=>{
+  const personal=own(g[0]),id=basket(g[0]), all=personal?g:basketItems(id)
+  const discount=personal?0:orderDiscount(all)
+  const balance=moneyRound(sum(all,due)-sum(all,paid))
+  const knownShipping=all.every(x=>x.deliveryIntl!==''&&x.deliveryIntl!=null&&x.deliveryRf!==''&&x.deliveryRf!=null)
+  return '<h3>'+e(orderName(g[0]))+'</h3>'+line('Себестоимость позиций',rub(sum(g,cost)))+
+   (personal?'':line('Согласовано за заказ',rub(sum(all,x=>+x.agreed||0)))+
+    (discount?line('Скидка','−'+rub(discount))+line('После скидки',rub(sum(all,x=>+x.agreed||0)-discount)):'')+line('Получено',rub(sum(all,paid)))+
+    line(balance<0?'Переплата':'Осталось получить',rub(Math.abs(balance)))+
+    (!knownShipping?'<small>Фактическая доставка ещё не полностью внесена.</small>':'')+
+    '<div class=actions>'+btn('Состав',()=>composition(id))+btn('Выкуп',()=>purchase(id))+btn('Оплата',()=>payment(all))+'</div>')+list(g,entry)
+ })
  const open=a.filter(x=>x.stage!=='delivered')
- if(!open.length&&!personalOnly)content+=btn('Уточнить оплату',()=>payment(customers))
  if(open.length){
- content+='<div class=actions>'+list(group(customers,basket),([k,g])=>btn('Оплата · '+e(person(g[0])),()=>payment(items.filter(x=>!own(x)&&basket(x)===k))))+btn('Этап и трек',()=>stage(open))+btn('Доставка',()=>expenses(a))+(!personalOnly?btn('Сообщение',()=>message(a)):'')+'</div>'
+ content+='<div class=actions>'+btn('Этап и трек',()=>stage(open))+btn('Доставка',()=>expenses(a))+(!personalOnly?btn('Сообщение',()=>message(a)):'')+'</div>'
  }
  return card(e(title)+'<small>'+e([...new Set(a.map(person))].join(' · '))+' · '+a.length+' поз.</small>',content,rub(sum(a,cost))+'<small>себес</small>')
 }
 function orders(){
  const a=active(),unassigned=a.filter(x=>!x.purchaseTag||x.purchaseTag.startsWith('Корзина '))
- const batches=group(items.filter(x=>x.purchaseTag&&!x.purchaseTag.startsWith('Корзина ')),x=>x.purchaseTag).filter(([,g])=>g.some(x=>a.includes(x)))
+ const batches=group(visibleItems().filter(x=>x.purchaseTag&&!x.purchaseTag.startsWith('Корзина ')),x=>x.purchaseTag).filter(([,g])=>g.some(x=>a.includes(x)))
  return '<div class=actions>'+btn('＋ Объединить',()=>combine(unassigned),'primary')+btn('Курс выкупа',()=>exchange(a))+'</div>'+
  (a.length?'<section>'+list(group(a,step),([s,g])=>'<div class=row>'+line(btn(e(s),()=>stage(g)),g.length+' поз.')+'</div>')+'</section>':'<section>Все заказы закрыты</section>')+
- (unassigned.length?'<h3>До объединения</h3>'+list(group(unassigned,basket),([k,g])=>orderGroup(g,person(g[0]))):'')+
+ (unassigned.length?'<h3>До объединения</h3>'+list(group(unassigned,basket),([,g])=>orderGroup(g,orderName(g[0]))):'')+
  (batches.length?'<h3>Объединения РАКЕТЫ</h3>'+list(batches,([k,g])=>orderGroup(g,k)):'')+
- '<h3>Выдано клиентам</h3>'+list(group(items.filter(x=>!own(x)&&x.stage==='delivered'),basket),([k,g])=>orderGroup(g,person(g[0])))+historyCards(false)
+ '<h3>Выдано клиентам</h3>'+list(group(visibleItems().filter(x=>!own(x)&&x.stage==='delivered'),basket),([,g])=>orderGroup(g,orderName(g[0])))+trash()+historyCards(false)
 }
 function historyCards(self){
  return '<h3>История из Excel</h3>'+list([...archive].reverse(),g=>{
@@ -135,7 +154,7 @@ function personal(){
  list(group(a,x=>x.purchaseTag||'Пока без отправки'),([k,g])=>card(e(k),list(group(g,person),([p,r])=>'<h3>'+e(p)+' · '+rub(sum(r,cost))+'</h3>'+list(r,entry)),rub(sum(g,cost))))+historyCards(true)
 }
 function stats(){
- const a=items.filter(x=>!own(x)&&x.stage==='delivered'&&x.received!=null),old=sum(archive,g=>g.profit||0),total=old+cash(a),half=Math.floor(Math.round(total*100)/2)/100
+ const a=visibleItems().filter(x=>!own(x)&&x.stage==='delivered'&&x.received!=null),old=sum(archive,g=>g.profit||0),total=old+cash(a),half=Math.floor(Math.round(total*100)/2)/100
  return '<section class=hero><small>Заработали вместе · включая архив</small><strong>'+rub(total)+'</strong>'+line('Максим',rub(half))+line('Андрей',rub(total-half))+'<small>Доли 50/50 до взаиморасчётов</small></section><section>'+line('Выдано · '+a.length+' поз.',rub(cash(a)))+line('Получено',rub(sum(a,paid)))+line('Выкуп',rub(sum(a,base)))+line('Доставка и сборы',rub(sum(a,shipping)))+'<small>Личные покупки исключены. Без записи оплаты прибыль не учитывается.</small></section>'+
  card('Архив · оценка',list(archive,g=>line(e(g.title),g.profit==null?'—':rub(g.profit))),rub(old))+
  '<h3>По клиентам</h3>'+list(group(a,person),([p,g])=>'<section>'+line(e(p),rub(cash(g)))+'</section>')
@@ -174,7 +193,131 @@ function allocate(a,key,value,weight){
  let total=sum(a,weight),acc=0,used=0
  a.forEach((x,i)=>{acc+=weight(x);let end=Math.round(value*100*(total?acc/total:(i+1)/a.length));x[key]=(end-used)/100;used=end})
 }
-const due=x=>(x.agreed||0)+(x.later?shipping(x):0)
+function trash(){
+ const deleted=group(items.filter(x=>x.removedOrder),basket)
+ const positions=items.filter(x=>x.removed&&!x.removedOrder)
+ const body=list(deleted,([id,rows])=>'<p>'+line(e(orderName(rows[0]))+' · '+rows.filter(x=>!x.removed).length+' поз.',btn('Восстановить',()=>{
+  items.filter(x=>!own(x)&&basket(x)===id).forEach(x=>delete x.removedOrder)
+  save()
+ }))+'</p>')+list(positions,x=>'<p>'+line(e(orderName(x)+' · '+nameOf(x)),btn('Вернуть вещь',()=>restorePosition(x)))+'</p>')
+ return body?card('Корзина удалённых',body):''
+}
+function restorePosition(x){
+ const remaining=basketItems(basket(x))
+ if(remaining.length){
+  x.orderName=remaining[0].orderName
+  x.orderDiscount=remaining[0].orderDiscount
+ }
+ delete x.removed
+ save()
+}
+function composition(id){
+ const a=basketItems(id)
+ if(!a.length)return
+ const first=a[0]
+ const lines=list(a,(x,i)=>'<div class=row>'+field('name'+i,'Название вещи',x.name,'text')+
+  '<label class=line><input type=checkbox name="remove'+i+'">'+
+  (['draft','paid'].includes(x.stage)&&x.buyCharge===undefined?'Убрать из состава':'Отметить возврат · расход останется')+'</label>'+
+  (x.returnPending?'<small>Возврат ожидается</small>':'')+'</div>')
+ modal('Состав заказа',field('orderName','Название заказа',orderName(first),'text')+lines+
+  '<details><summary>＋ Добавить вещь</summary>'+field('newName','Название','','text',true)+
+  field('newSize','Размер','','text',true)+field('newPrice','Цена Poizon, ¥','','number',true)+
+  field('newAgreed','Доплата клиента, ₽ · если согласована','','number',true)+'</details>'+
+  '<p><button id="removeOrder" type="button">Удалить заказ целиком</button></p>',f=>{
+  const name=f.orderName.trim()
+  if(!name||a.some((x,i)=>!f['name'+i].trim()))return false
+  const hasNew=!!f.newName.trim()
+  if(hasNew?!(+f.newPrice>0):[f.newPrice,f.newSize,f.newAgreed].some(Boolean)){
+   alert('Для новой вещи укажи название и цену в юанях.');return false
+  }
+  const remove=a.filter((x,i)=>f['remove'+i]&&['draft','paid'].includes(x.stage)&&x.buyCharge===undefined)
+  if(remove.length===a.length&&!hasNew){alert('Чтобы убрать весь заказ, нажми «Удалить заказ целиком».');return false}
+  const retained=a.filter(x=>!remove.includes(x))
+  const received=sum(a,paid)
+  if(remove.length&&!confirm('Убрать '+remove.length+' поз.? Их согласованная стоимость будет вычтена, а полученная оплата сохранится.'))return false
+  if(remove.length)backup()
+  a.forEach((x,i)=>{
+   x.basket=id
+   x.orderName=name
+   x.name=f['name'+i].trim()
+   if(remove.includes(x)){x.removed=true;delete x.received}
+   else if(f['remove'+i])x.returnPending=true
+  })
+  if(hasNew){
+   const added={...blankItem(f.newName.trim(),first.client,'order'),basket:id,orderName:name,
+    orderDiscount:first.orderDiscount||0,size:f.newSize.trim(),priceYuan:+f.newPrice,rateCost:first.quoteRate||first.rateCost,
+    agreed:+f.newAgreed||0,later:first.later}
+   items.unshift(added);retained.push(added)
+  }
+  if(remove.length&&received)allocate(retained,'received',received,x=>+x.agreed||0)
+  save()
+ })
+ get('removeOrder').onclick=()=>{
+  if(!confirm('Переместить «'+orderName(first)+'» · '+a.length+' поз. в корзину? Его можно восстановить.'))return
+  backup()
+  items.filter(x=>!own(x)&&basket(x)===id).forEach(x=>{x.basket=id;x.removedOrder=true})
+  sheet.close();save()
+ }
+}
+function purchase(id){
+ const a=basketItems(id)
+ if(!a.length)return
+ const method=a.find(x=>x.buyMethod)?.buyMethod||'standard'
+ const gross=sum(a,x=>+x.agreed||0)
+ const priceFields=list(a,(x,i)=>'<div class=row><b>'+e(nameOf(x))+'</b><small id="buyLine'+i+'"></small>'+
+  field('charge'+i,'Списание по чеку, ¥ · пусто для расчёта',x.buyChargeExact??'','number',true)+'</div>')
+ modal('Выкуп · '+orderName(a[0]),
+  '<label>Способ оплаты<select name="method"><option value="standard">Баланс Alipay</option><option value="card" '+(method==='card'?'selected':'')+'>Карта через Alipay (RedotPay)</option></select></label>'+
+  '<small>Для карты считаем 3% на всю цену позиции дороже 200 ¥ за единицу. Списание из чека имеет приоритет.</small>'+
+  priceFields+field('rate','Фактический курс, ₽/¥ · пусто сохраняет текущий','','number',true)+
+  field('rub','Фактически списано за все вещи, ₽','','number',true)+
+  '<div class=line>'+field('usd','Либо списано, $','','number',true)+field('usdRate','Твой курс, ₽/$','','number',true)+'</div>'+
+  field('discount','Скидка клиенту, ₽',orderDiscount(a))+ '<p id="buySummary"></p>'+
+  '<label class=line><input name="bought" type=checkbox> Отметить ожидающие позиции как выкупленные</label>'+
+  '<small>Пустые поля расходов сохраняют ранее записанную себестоимость, если сумма в юанях и курс остались прежними.</small>',f=>{
+  const charges=a.map((x,i)=>purchaseCharge(x,f,i))
+  if(charges.some(x=>x<=0)){alert('Для каждой вещи нужна положительная цена или сумма из чека.');return false}
+  if(+f.discount>gross){alert('Скидка больше согласованной суммы.');return false}
+  if((f.usd==='' )!==(f.usdRate==='')||f.rub!==''&&f.usd!==''){
+   alert('Введи либо рубли, либо доллары и их курс.');return false
+  }
+  const actual=f.rub!==''?+f.rub:f.usd!==''?+f.usd*+f.usdRate:null
+  if(actual!==null&&actual<=0||f.rate!==''&&+f.rate<=0){alert('Списание и курс должны быть больше нуля.');return false}
+  if(actual===null&&a.some((x,i)=>x.buyRub!==undefined&&(charge(x)!==charges[i]||f.rate!==''))){
+   alert('При изменении списания или курса укажи новую фактическую сумму в ₽ или $.');return false
+  }
+  a.forEach((x,i)=>{
+   x.buyMethod=f.method;x.buyCharge=charges[i];x.buyChargeExact=f['charge'+i]
+   x.orderDiscount=+f.discount
+   if(f.rate!=='')x.rateCost=+f.rate
+   if(f.bought&&['draft','paid'].includes(x.stage))x.stage='bought'
+  })
+  if(actual!==null)allocate(a,'buyRub',actual,charge)
+  save()
+ })
+ function preview(){
+  const f=Object.fromEntries(new FormData(form))
+  a.forEach((x,i)=>{
+   const amount=purchaseCharge(x,f,i)
+   get('buyLine'+i).textContent=yuan(x)+' ¥ · '+(f['charge'+i]!==''?'по чеку':'+ '+moneyRound(amount-yuan(x))+' ¥ комиссия')+' · к оплате '+amount+' ¥'
+  })
+  get('buySummary').textContent='К списанию '+moneyRound(sum(a,(x)=>purchaseCharge(x,f,a.indexOf(x))))+' ¥ · клиенту после скидки '+rub(gross-(+f.discount||0))
+ }
+ form.oninput=preview
+ preview()
+}
+function purchaseCharge(x,f,i){
+ const exact=f['charge'+i]
+ return exact!==''?+exact:moneyRound(yuan(x)+(f.method==='card'?cardFee(x):0))
+}
+const orderDiscount=a=>Math.min(sum(a,x=>+x.agreed||0),Math.max(0,+a[0]?.orderDiscount||0))
+function due(x){
+ const a=basketItems(basket(x)),subtotal=sum(a,r=>+r.agreed||0),price=+x.agreed||0
+ const i=a.indexOf(x),before=sum(a.slice(0,Math.max(0,i)),r=>+r.agreed||0)
+ const discount=orderDiscount(a)
+ const share=subtotal?moneyRound(discount*(before+price)/subtotal)-moneyRound(discount*before/subtotal):0
+ return moneyRound(price-share+(x.later?shipping(x):0))
+}
 function payment(a){modal('Деньги от клиента',choose(a)+field('amount','Всего получено, ₽ · заменит прежнюю сумму',Number((sum(a,due)||sum(a,paid)).toFixed(2))),f=>{
  let g=picked(a,f);if(!g.length)return false
  allocate(g,'received',+f.amount,x=>due(x)||base(x));g.forEach(x=>{if(x.stage==='draft'&&+f.amount)x.stage='paid'});save()
@@ -182,6 +325,7 @@ function payment(a){modal('Деньги от клиента',choose(a)+field('am
 function exchange(a){
  modal('Пополнение Alipay',field('rub','Андрей потратил, ₽ с комиссией')+field('usd','Передал тебе, $ · можно пропустить','','number',true)+field('cny','Зачислено в Alipay, ¥')+'<p id=calc></p>Выбери вещи для этого курса'+choose(a,false),f=>{
  let g=picked(a,f);if(!g.length||!(+f.rub&&+f.cny))return false
+ if(g.some(x=>x.buyRub!==undefined)){alert('Точная сумма выкупа уже внесена. Для её изменения открой «Выкуп».');return false}
  if(sum(g,yuan)>+f.cny&&!confirm('Покупки больше пополнения. Применить этот курс ко всем выбранным?'))return false
  let id=uid();g.forEach(x=>{x.rateCost=f.rub/f.cny;x.exchange={id,rub:f.rub,usd:f.usd,cny:f.cny}});save()
  })
