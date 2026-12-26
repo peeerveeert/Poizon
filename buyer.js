@@ -111,7 +111,7 @@ function entry(x){
  const purchaseNote=x.buyCharge!==undefined?' · списание '+charge(x)+' ¥':''
  return '<div class=row>'+line(e(nameOf(x)),btn('Изменить',()=>edit(x)))+'<small>'+e(person(x))+' · '+yuan(x)+' ¥'+purchaseNote+' · '+rub(cost(x))+(x.weightKg?' · '+x.weightKg+' кг':'')+'</small><small>'+e(x.returnPending?'Возврат ожидается':step(x))+' '+e(x.track)+'</small></div>'
 }
-function orderGroup(a,title){
+function orderGroup(a,title,quickActions=false){
  let customers=a.filter(x=>!own(x)), personalOnly=!customers.length
  let content=list(group(a,x=>own(x)?person(x):basket(x)),([,g])=>{
   const personal=own(g[0]),id=basket(g[0]), all=personal?g:basketItems(id)
@@ -123,22 +123,26 @@ function orderGroup(a,title){
     (discount?line('Скидка','−'+rub(discount))+line('После скидки',rub(sum(all,x=>+x.agreed||0)-discount)):'')+line('Получено',rub(sum(all,paid)))+
     line(balance<0?'Переплата':'Осталось получить',rub(Math.abs(balance)))+
     (!knownShipping?'<small>Фактическая доставка ещё не полностью внесена.</small>':'')+
-    '<div class=actions>'+btn('Состав',()=>composition(id))+btn('Выкуп',()=>purchase(id))+btn('Оплата',()=>payment(all))+'</div>')+list(g,entry)
+    '<div class=actions>'+(!quickActions?btn('Состав',()=>composition(id))+btn('Выкуп картой',()=>purchase(id,'card')):'')+btn('Оплата клиента',()=>payment(all))+'</div>')+list(g,entry)
  })
  const open=a.filter(x=>x.stage!=='delivered')
  if(open.length){
  content+='<div class=actions>'+btn('Этап и трек',()=>stage(open))+btn('Доставка',()=>expenses(a))+(!personalOnly?btn('Сообщение',()=>message(a)):'')+'</div>'
  }
- return card(e(title)+'<small>'+e([...new Set(a.map(person))].join(' · '))+' · '+a.length+' поз.</small>',content,rub(sum(a,cost))+'<small>себес</small>')
+ const details=card(e(title)+'<small>'+e([...new Set(a.map(person))].join(' · '))+' · '+a.length+' поз.</small>',content,rub(sum(a,cost))+'<small>себес</small>')
+ if(!quickActions||personalOnly)return details
+ const id=basket(customers[0])
+ return '<section class="order-with-actions">'+details+'<div class=actions>'+
+  btn('Состав',()=>composition(id))+btn('Выкуп картой',()=>purchase(id,'card'))+btn('Удалить',()=>removeOrder(id),'danger')+'</div></section>'
 }
 function orders(){
  const a=active(),unassigned=a.filter(x=>!x.purchaseTag||x.purchaseTag.startsWith('Корзина '))
  const batches=group(visibleItems().filter(x=>x.purchaseTag&&!x.purchaseTag.startsWith('Корзина ')),x=>x.purchaseTag).filter(([,g])=>g.some(x=>a.includes(x)))
- return '<div class=actions>'+btn('＋ Объединить',()=>combine(unassigned),'primary')+btn('Курс выкупа',()=>exchange(a))+'</div>'+
+ return '<div class=actions>'+btn('＋ Объединить',()=>combine(unassigned),'primary')+btn('Курс выкупа',()=>exchange(a))+'</div>'+trash()+
  (a.length?'<section>'+list(group(a,step),([s,g])=>'<div class=row>'+line(btn(e(s),()=>stage(g)),g.length+' поз.')+'</div>')+'</section>':'<section>Все заказы закрыты</section>')+
- (unassigned.length?'<h3>До объединения</h3>'+list(group(unassigned,basket),([,g])=>orderGroup(g,orderName(g[0]))):'')+
+ (unassigned.length?'<h3>До объединения</h3>'+list(group(unassigned,basket),([,g])=>orderGroup(g,orderName(g[0]),true)):'')+
  (batches.length?'<h3>Объединения РАКЕТЫ</h3>'+list(batches,([k,g])=>orderGroup(g,k)):'')+
- '<h3>Выдано клиентам</h3>'+list(group(visibleItems().filter(x=>!own(x)&&x.stage==='delivered'),basket),([,g])=>orderGroup(g,orderName(g[0])))+trash()+historyCards(false)
+ '<h3>Выдано клиентам</h3>'+list(group(visibleItems().filter(x=>!own(x)&&x.stage==='delivered'),basket),([,g])=>orderGroup(g,orderName(g[0])))+historyCards(false)
 }
 function historyCards(self){
  return '<h3>История из Excel</h3>'+list([...archive].reverse(),g=>{
@@ -200,7 +204,7 @@ function trash(){
   items.filter(x=>!own(x)&&basket(x)===id).forEach(x=>delete x.removedOrder)
   save()
  }))+'</p>')+list(positions,x=>'<p>'+line(e(orderName(x)+' · '+nameOf(x)),btn('Вернуть вещь',()=>restorePosition(x)))+'</p>')
- return body?card('Корзина удалённых',body):''
+ return card('Корзина удалённых · '+(deleted.length+positions.length),body||'<small>Пока пусто.</small>')
 }
 function restorePosition(x){
  const remaining=basketItems(basket(x))
@@ -252,17 +256,20 @@ function composition(id){
   if(remove.length&&received)allocate(retained,'received',received,x=>+x.agreed||0)
   save()
  })
- get('removeOrder').onclick=()=>{
-  if(!confirm('Переместить «'+orderName(first)+'» · '+a.length+' поз. в корзину? Его можно восстановить.'))return
-  backup()
-  items.filter(x=>!own(x)&&basket(x)===id).forEach(x=>{x.basket=id;x.removedOrder=true})
-  sheet.close();save()
- }
+ get('removeOrder').onclick=()=>removeOrder(id)
 }
-function purchase(id){
+function removeOrder(id){
+ const current=basketItems(id)
+ if(!current.length||!confirm('Переместить «'+orderName(current[0])+'» · '+current.length+' поз. в корзину? Его можно восстановить.'))return
+ backup()
+ items.filter(x=>!own(x)&&basket(x)===id).forEach(x=>{x.basket=id;x.removedOrder=true})
+ if(sheet.open)sheet.close()
+ save()
+}
+function purchase(id,defaultMethod='standard'){
  const a=basketItems(id)
  if(!a.length)return
- const method=a.find(x=>x.buyMethod)?.buyMethod||'standard'
+ const method=a.find(x=>x.buyMethod)?.buyMethod||defaultMethod
  const gross=sum(a,x=>+x.agreed||0)
  const priceFields=list(a,(x,i)=>'<div class=row><b>'+e(nameOf(x))+'</b><small id="buyLine'+i+'"></small>'+
   field('charge'+i,'Списание по чеку, ¥ · пусто для расчёта',x.buyChargeExact??'','number',true)+'</div>')
@@ -402,5 +409,9 @@ function message(a){
 
 }
 status(syncConfig?'Обновить':'На устройстве')
-render()
+if(location.hash==='#orders')go(1)
+else render()
 window.addEventListener('load',()=>{if(syncConfig){sync();historyLoad()}})
+document.addEventListener('visibilitychange',()=>{
+ if(document.visibilityState==='visible'&&!dirty&&!sheet.open&&!get('quote').open)sync()
+})
